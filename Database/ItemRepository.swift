@@ -3,10 +3,13 @@ import GRDB
 
 /// Item 数据访问层
 final class ItemRepository: @unchecked Sendable {
-    private let db: DatabaseQueue
+    /// 仅用于测试注入；正式运行时每次访问都从 DatabaseManager 取当前连接，
+    /// 这样切换数据目录后不会继续使用旧目录的数据库。
+    private let injectedDB: DatabaseQueue?
+    private var db: DatabaseQueue { injectedDB ?? DatabaseManager.shared.db }
 
-    init(db: DatabaseQueue = DatabaseManager.shared.db) {
-        self.db = db
+    init(db: DatabaseQueue? = nil) {
+        self.injectedDB = db
     }
 
     // MARK: - CRUD
@@ -199,9 +202,13 @@ final class ItemRepository: @unchecked Sendable {
         }
     }
 
-    /// 彻底删除
+    /// 彻底删除（同时清理 FTS 索引与媒体记录）
     func permanentDelete(id: UUID) throws {
         try db.write { db in
+            if let rowid = try Int.fetchOne(db, sql: "SELECT rowid FROM items WHERE id=?", arguments: [id.uuidString]) {
+                try db.execute(sql: "DELETE FROM items_fts WHERE rowid=?", arguments: [rowid])
+            }
+            try db.execute(sql: "DELETE FROM media_assets WHERE item_id=?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM items WHERE id=?", arguments: [id.uuidString])
         }
     }

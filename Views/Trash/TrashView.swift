@@ -71,19 +71,34 @@ struct TrashView: View {
     
     private func permanentDeleteItem(_ item: Item) {
         let mediaDir = DataDirectory.media
-        // 删除媒体文件
-        if let record = try? appState.trashRepo.findByItemID(item.id) {
-            for path in record.mediaPaths {
-                try? FileManager.default.removeItem(at: mediaDir.appendingPathComponent(path))
+        let fm = FileManager.default
+
+        // 按数据库里的媒体记录逐个删除文件（含缩略图）
+        if let assets = try? appState.mediaRepo.findByItemID(item.id) {
+            for asset in assets {
+                if let path = asset.localPath, !path.isEmpty {
+                    try? fm.removeItem(at: mediaDir.appendingPathComponent(path))
+                }
+                if let thumb = asset.thumbnailPath, !thumb.isEmpty {
+                    try? fm.removeItem(at: mediaDir.appendingPathComponent(thumb))
+                }
             }
         }
-        // 删除整个 item 目录
+
+        // 回收站记录里登记的媒体路径
+        if let record = try? appState.trashRepo.findByItemID(item.id) {
+            for path in record.mediaPaths {
+                try? fm.removeItem(at: mediaDir.appendingPathComponent(path))
+            }
+        }
+
+        // 删除整个 item 目录（即使数据库里没有任何媒体记录，也把残留文件清掉）
         let itemDir = mediaDir.appendingPathComponent(item.id.uuidString)
-        try? FileManager.default.removeItem(at: itemDir)
-        
+        try? fm.removeItem(at: itemDir)
+
         try? appState.itemRepo.permanentDelete(id: item.id)
         try? appState.trashRepo.deleteByItemID(item.id)
-        
+
         loadData()
         appState.refreshData()
     }

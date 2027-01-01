@@ -2,10 +2,11 @@ import Foundation
 import GRDB
 
 class CustomPlatformRepository: @unchecked Sendable {
-    private let db: DatabaseQueue
-    
-    init() {
-        self.db = DatabaseManager.shared.db
+    private let injectedDB: DatabaseQueue?
+    private var db: DatabaseQueue { injectedDB ?? DatabaseManager.shared.db }
+
+    init(db: DatabaseQueue? = nil) {
+        self.injectedDB = db
         try? setupTable()
     }
     

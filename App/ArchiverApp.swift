@@ -119,6 +119,24 @@ final class AppState {
         }
     }
 
+    /// 数据目录切换后调用：清空内存中的旧目录数据并重新加载
+    func dataDirectoryDidChange() {
+        platformListStates = [:]
+        pendingDetailItemID = nil
+        recentItems = []
+        recentFolders = []
+        customPlatformCounts = [:]
+        customPlatforms = []
+        searchQuery = ""
+        searchResults = []
+        editingCustomPlatform = nil
+        changeLogoCustomPlatform = nil
+        deletingCustomPlatform = nil
+        showNewCustomPlatform = false
+        showNewItem = false
+        refreshData()
+    }
+
     enum MoveDirection {
         case up, down, top
     }

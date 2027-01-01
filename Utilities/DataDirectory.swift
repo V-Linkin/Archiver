@@ -11,10 +11,15 @@ struct DataDirectory {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return url
         }
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("Archiver", isDirectory: true)
+        let dir = defaultBase
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// 默认数据目录（不创建目录、不考虑自定义路径）
+    static var defaultBase: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return appSupport.appendingPathComponent("Archiver", isDirectory: true)
     }
     
     /// 媒体文件目录

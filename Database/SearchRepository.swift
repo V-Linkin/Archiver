@@ -10,10 +10,13 @@ struct SearchResult: Identifiable {
 }
 
 final class SearchRepository: @unchecked Sendable {
-    private let db: DatabaseQueue
-    
-    init(db: DatabaseQueue = DatabaseManager.shared.db) {
-        self.db = db
+    /// 仅用于测试注入；正式运行时每次访问都从 DatabaseManager 取当前连接，
+    /// 这样切换数据目录后不会继续使用旧目录的数据库。
+    private let injectedDB: DatabaseQueue?
+    private var db: DatabaseQueue { injectedDB ?? DatabaseManager.shared.db }
+
+    init(db: DatabaseQueue? = nil) {
+        self.injectedDB = db
     }
     
     func search(

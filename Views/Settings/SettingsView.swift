@@ -1,4 +1,5 @@
 import SwiftUI
+import SQLite3
 
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
@@ -6,6 +7,10 @@ struct SettingsView: View {
     @State private var dbSize: String = "计算中..."
     @State private var currentPath: String = DataDirectory.currentPath
     @State private var showResetConfirm = false
+    @State private var defaultDirectoryItemCount = 0
+    @State private var pendingDirectoryURL: URL?
+    @State private var pendingDirectoryItemCount = 0
+    @State private var showExistingDataAlert = false
     @State private var updateChecker = UpdateChecker.shared
     
     @State private var isBackingUp = false
@@ -48,13 +53,22 @@ struct SettingsView: View {
         }
         .alert("恢复默认目录", isPresented: $showResetConfirm) {
             Button("取消", role: .cancel) {}
-            Button("恢复") {
-                DataDirectory.resetToDefault()
-                currentPath = DataDirectory.currentPath
-                loadStats()
+            Button("恢复") { applyResetToDefault() }
+        } message: {
+            if defaultDirectoryItemCount > 0 {
+                Text("默认目录中已存在数据库（\(defaultDirectoryItemCount) 条内容），恢复后将使用默认目录中的数据。自定义目录中的数据不会被删除。")
+            } else {
+                Text("将恢复到默认的 Application Support 目录。自定义目录中的数据不会被删除。")
+            }
+        }
+        .alert("目标目录已有数据", isPresented: $showExistingDataAlert) {
+            Button("取消", role: .cancel) { pendingDirectoryURL = nil }
+            Button("继续切换") {
+                if let url = pendingDirectoryURL { applyDirectorySwitch(to: url) }
+                pendingDirectoryURL = nil
             }
         } message: {
-            Text("将恢复到默认的 Application Support 目录。自定义目录中的数据不会被删除。")
+            Text("该目录中已存在数据库（\(pendingDirectoryItemCount) 条内容）。\n\n切换后将使用该目录中的数据；当前目录的数据不会被删除。")
         }
         .alert("确认还原", isPresented: $showRestoreConfirm) {
             Button("取消", role: .cancel) { showRestoreConfirm = false }
@@ -90,7 +104,12 @@ struct SettingsView: View {
                     Button { openCurrentDirectory() } label: { Label("打开目录", systemImage: "folder") }
                         .buttonStyle(.bordered).controlSize(.small)
                     if DataDirectory.isCustom {
-                        Button { showResetConfirm = true } label: { Label("恢复默认", systemImage: "arrow.counterclockwise") }
+                        Button {
+                            let defaultDB = DataDirectory.defaultBase.appendingPathComponent("archiver.db")
+                            defaultDirectoryItemCount = FileManager.default.fileExists(atPath: defaultDB.path)
+                                ? existingItemCount(at: defaultDB) : 0
+                            showResetConfirm = true
+                        } label: { Label("恢复默认", systemImage: "arrow.counterclockwise") }
                             .buttonStyle(.bordered).controlSize(.small)
                     }
                 }
@@ -402,36 +421,101 @@ struct SettingsView: View {
         panel.canCreateDirectories = true
         if let u = URL(string: "file://" + currentPath) { panel.directoryURL = u }
         guard panel.runModal() == .OK, let url = panel.urls.first else { return }
-        
+
+        let target = url.standardizedFileURL
+        guard target.path != DataDirectory.base.standardizedFileURL.path else {
+            appState.showToast("当前已在使用该目录")
+            return
+        }
+
+        // 目标目录已有数据库时先提示，避免悄悄换成另一份旧数据
+        let targetDB = target.appendingPathComponent("archiver.db")
+        if FileManager.default.fileExists(atPath: targetDB.path) {
+            pendingDirectoryURL = target
+            pendingDirectoryItemCount = existingItemCount(at: targetDB)
+            showExistingDataAlert = true
+            return
+        }
+
+        applyDirectorySwitch(to: target)
+    }
+
+    /// 切换数据目录：关闭旧连接 → 复制缺失数据 → 更新路径 → 重连新库 → 刷新界面。
+    /// 数据库连接必须跟着切换，否则数据库仍写旧目录、媒体却写新目录，重启后内容会“消失”。
+    private func applyDirectorySwitch(to newBase: URL) {
         let oldBase = DataDirectory.base
-        let newBase = url
-        let fm = FileManager.default
-        
-        // 迁移数据库
-        let oldDB = oldBase.appendingPathComponent("archiver.db")
-        let newDB = newBase.appendingPathComponent("archiver.db")
-        if fm.fileExists(atPath: oldDB.path) && !fm.fileExists(atPath: newDB.path) {
-            try? fm.copyItem(at: oldDB, to: newDB)
-        }
-        
-        // 迁移媒体文件
-        let oldMedia = oldBase.appendingPathComponent("media")
-        let newMedia = newBase.appendingPathComponent("media")
-        if fm.fileExists(atPath: oldMedia.path) && !fm.fileExists(atPath: newMedia.path) {
-            try? fm.copyItem(at: oldMedia, to: newMedia)
-        }
-        
-        // 迁移平台 Logo
-        let oldLogos = oldBase.appendingPathComponent("platform_logos")
-        let newLogos = newBase.appendingPathComponent("platform_logos")
-        if fm.fileExists(atPath: oldLogos.path) && !fm.fileExists(atPath: newLogos.path) {
-            try? fm.copyItem(at: oldLogos, to: newLogos)
-        }
-        
-        DataDirectory.setCustom(url.path)
+        guard oldBase.standardizedFileURL.path != newBase.standardizedFileURL.path else { return }
+
+        // 先关闭数据库连接，确保数据库文件完整落盘后再搬移
+        DatabaseManager.shared.close()
+
+        // 移动数据库、媒体文件和平台 Logo 到新目录（旧目录不再保留一份副本）
+        moveDataIfNeeded(from: oldBase.appendingPathComponent("archiver.db"),
+                         to: newBase.appendingPathComponent("archiver.db"))
+        moveDataIfNeeded(from: oldBase.appendingPathComponent("media"),
+                         to: newBase.appendingPathComponent("media"))
+        moveDataIfNeeded(from: oldBase.appendingPathComponent("platform_logos"),
+                         to: newBase.appendingPathComponent("platform_logos"))
+
+        DataDirectory.setCustom(newBase.path)
+        // 丢弃旧目录的数据库连接，按新目录重新打开
+        DatabaseManager.shared.reload()
+        appState.dataDirectoryDidChange()
         currentPath = DataDirectory.currentPath
         loadStats()
-        appState.showToast("数据目录已切换到 \(url.lastPathComponent)")
+        appState.showToast("数据目录已切换到 \(newBase.lastPathComponent)")
+    }
+
+    /// 恢复默认数据目录：同样需要关闭旧连接、必要时补齐数据并重连新库。
+    private func applyResetToDefault() {
+        let oldBase = DataDirectory.base
+        DatabaseManager.shared.close()
+        DataDirectory.resetToDefault()
+        let newBase = DataDirectory.base
+
+        if oldBase.standardizedFileURL.path != newBase.standardizedFileURL.path {
+            moveDataIfNeeded(from: oldBase.appendingPathComponent("archiver.db"),
+                             to: newBase.appendingPathComponent("archiver.db"))
+            moveDataIfNeeded(from: oldBase.appendingPathComponent("media"),
+                             to: newBase.appendingPathComponent("media"))
+            moveDataIfNeeded(from: oldBase.appendingPathComponent("platform_logos"),
+                             to: newBase.appendingPathComponent("platform_logos"))
+        }
+
+        DatabaseManager.shared.reload()
+        appState.dataDirectoryDidChange()
+        currentPath = DataDirectory.currentPath
+        loadStats()
+        appState.showToast("已恢复默认数据目录")
+    }
+
+    /// 把旧目录的数据搬到新目录：目标已存在则不覆盖；移动失败（如跨卷异常）时退回“复制成功后删除源”
+    private func moveDataIfNeeded(from old: URL, to new: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path) else { return }
+        do {
+            try fm.createDirectory(at: new.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: old, to: new)
+        } catch {
+            if (try? fm.copyItem(at: old, to: new)) != nil {
+                try? fm.removeItem(at: old)
+            }
+        }
+    }
+
+    /// 只读统计某个数据库文件中的内容条数（用于切换目录前的提示）
+    private func existingItemCount(at dbURL: URL) -> Int {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return 0
+        }
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM items", -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int64(stmt, 0))
     }
     
     private func formatDate(_ date: Date) -> String {
