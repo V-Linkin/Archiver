@@ -123,15 +123,23 @@ struct URLNormalizer {
     
     private static func normalizeDouyin(_ url: String) -> String {
         if let id = extractDouyinID(url) {
-            return "douyin://video/\(id)"
+            return douyinNormalizedURL(contentID: id)
         }
         return url
+    }
+
+    /// 抖音内容的统一标准化地址（视频/图文统一用 aweme_id）
+    static func douyinNormalizedURL(contentID: String) -> String {
+        return "douyin://video/\(contentID)"
     }
     
     private static func extractDouyinID(_ url: String) -> String? {
         let patterns = [
             "douyin\\.com/video/(\\d+)",
-            "iesdouyin\\.com/share/video/(\\d+)"
+            "douyin\\.com/note/(\\d+)",
+            "douyin\\.com/discover/note/(\\d+)",
+            "iesdouyin\\.com/share/video/(\\d+)",
+            "iesdouyin\\.com/share/note/(\\d+)"
         ]
         return extractFirstMatch(url, patterns: patterns)
     }

@@ -103,10 +103,38 @@ final class ImportService {
             return .failure(error: error)
         }
         
+        // 解析完成后再次去重（抖音短链只有解析后才知道真实的 aweme_id）
+        var resolvedContentID = parsedContent.platformContentID
+        if resolvedContentID == nil {
+            resolvedContentID = URLNormalizer.extractContentID(urlString, platform: detectedPlatform)
+        }
+        var effectiveNormalizedURL = normalizedURL
+        if detectedPlatform == .douyin, let contentID = resolvedContentID {
+            effectiveNormalizedURL = URLNormalizer.douyinNormalizedURL(contentID: contentID)
+            if let existingItem = try? itemRepo.findByNormalizedURL(effectiveNormalizedURL) {
+                activeTasks.removeValue(forKey: task.id)
+                logger.info("去重命中(解析后标准化URL): 已存在 item \(existingItem.id.uuidString, privacy: .public)")
+                return .duplicate(existingItem: existingItem)
+            }
+        }
+        if let contentID = resolvedContentID,
+           let existingItem = try? itemRepo.findByPlatformContentID(platform: detectedPlatform, contentID: contentID) {
+            activeTasks.removeValue(forKey: task.id)
+            logger.info("去重命中(解析后内容ID): 已存在 item \(existingItem.id.uuidString, privacy: .public)")
+            return .duplicate(existingItem: existingItem)
+        }
+        if detectedPlatform == .douyin, let title = parsedContent.title, !title.isEmpty,
+           let existingItem = try? itemRepo.findDouyinByTitleAuthor(title: title, author: parsedContent.author) {
+            activeTasks.removeValue(forKey: task.id)
+            logger.info("去重命中(抖音旧数据标题+作者): 已存在 item \(existingItem.id.uuidString, privacy: .public)")
+            return .duplicate(existingItem: existingItem)
+        }
+
         // 创建 Item 记录
         let item = createItem(
             from: parsedContent, url: urlString,
-            platform: detectedPlatform, normalizedURL: normalizedURL,
+            platform: detectedPlatform, normalizedURL: effectiveNormalizedURL,
+            platformContentID: resolvedContentID,
             customPlatformID: customPlatformID
         )
         logger.info("准备插入 item: \(item.id.uuidString, privacy: .public), platform: \(item.platform.rawValue, privacy: .public), customPlatformID: \(item.customPlatformID?.uuidString ?? "nil", privacy: .public)")
@@ -193,13 +221,14 @@ final class ImportService {
     
     private func createItem(from content: ParsedContent, url: String,
                             platform: Platform, normalizedURL: String,
+                            platformContentID: String?,
                             customPlatformID: UUID?) -> Item {
         let item = Item(
             title: content.title,
             body: content.body,
             originalURL: url,
             platform: customPlatformID != nil ? .custom : platform,
-            platformContentID: content.platformContentID,
+            platformContentID: platformContentID ?? content.platformContentID,
             normalizedURL: normalizedURL,
             author: content.author,
             authorID: content.authorID,

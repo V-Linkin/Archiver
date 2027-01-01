@@ -36,14 +36,17 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
         guard let html = String(data: data, encoding: .utf8) else {
             throw ParserError.parseFailed(reason: "无法解码页面内容")
         }
+
+        // 短链会 302 跳到真实内容页，优先用跳转后的地址提取内容 ID
+        let finalURL = response.url ?? url
         
         // 尝试从 SSR 数据中提取 JSON
-        if let content = extractFromSSRData(html, url: url) {
+        if let content = extractFromSSRData(html, url: finalURL) {
             return content
         }
         
         // 回退：从 meta 标签提取基础信息
-        return extractFromMetaTags(html, url: url)
+        return extractFromMetaTags(html, url: finalURL)
     }
     
     func downloadMedia(content: ParsedContent, itemID: UUID, mediaDir: URL) async throws -> [MediaAsset] {
@@ -159,11 +162,16 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
             return nil
         }
         
-        // 找到 note_(id)/page 或 video_(id)/page 键
+        // 找到 note_(id)/page 或 video_(id)/page 键，键名里自带 aweme_id
         var notePage: [String: Any]?
+        var pageContentID: String?
         for (key, value) in loaderData {
             if (key.hasPrefix("note_(") || key.hasPrefix("video_(")) && key.hasSuffix(")/page") {
                 notePage = value as? [String: Any]
+                pageContentID = URLNormalizer.extractFirstMatch(
+                    key,
+                    patterns: ["(?:note|video)_\\((\\d+)\\)/page"]
+                )
                 break
             }
         }
@@ -175,7 +183,7 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
         // 尝试 aweme.detail
         if let aweme = page["aweme"] as? [String: Any] {
             if let detail = aweme["detail"] as? [String: Any] {
-                return parseNoteDetail(detail, url: url)
+                return parseNoteDetail(detail, url: url, contentIDHint: pageContentID)
             }
         }
         
@@ -183,7 +191,7 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
         if let videoInfoRes = page["videoInfoRes"] as? [String: Any] {
             if let itemList = videoInfoRes["item_list"] as? [[String: Any]] {
                 if let first = itemList.first {
-                    return parseNoteDetail(first, url: url)
+                    return parseNoteDetail(first, url: url, contentIDHint: pageContentID)
                 }
             }
         }
@@ -191,8 +199,10 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
         return nil
     }
     
-    private func parseNoteDetail(_ detail: [String: Any], url: URL) -> ParsedContent? {
+    private func parseNoteDetail(_ detail: [String: Any], url: URL, contentIDHint: String? = nil) -> ParsedContent? {
         let desc = detail["desc"] as? String
+        let rawID = detail["aweme_id"]
+        let awemeID = (rawID as? String) ?? (rawID as? NSNumber)?.stringValue ?? contentIDHint ?? extractContentID(from: url)
         
         var author: String?
         if let authorInfo = detail["author"] as? [String: Any] {
@@ -268,7 +278,7 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
             coverURL: coverURL,
             imageURLs: imageURLs,
             videoURL: videoURL,
-            platformContentID: extractContentID(from: url)
+            platformContentID: awemeID
         )
     }
     
@@ -279,10 +289,14 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
         var coverURL: String?
         var videoURL: String?
         var imageURLs: [String] = []
+        var contentID: String?
         
         if let detail = findValue(in: json, key: "detail") as? [String: Any] {
             title = detail["title"] as? String
             desc = detail["desc"] as? String
+            if let rawID = detail["aweme_id"] {
+                contentID = (rawID as? String) ?? (rawID as? NSNumber)?.stringValue
+            }
             
             if let authorInfo = detail["authorInfo"] as? [String: Any] {
                 author = authorInfo["nickname"] as? String
@@ -323,7 +337,7 @@ final class DouyinParser: ContentParser, @unchecked Sendable {
             coverURL: coverURL,
             imageURLs: imageURLs,
             videoURL: videoURL,
-            platformContentID: extractContentID(from: url)
+            platformContentID: contentID ?? extractContentID(from: url)
         )
     }
     

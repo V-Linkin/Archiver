@@ -116,13 +116,25 @@ final class ItemRepository: @unchecked Sendable {
         }
     }
 
-    /// 根据平台和内容ID查找（用于去重）
+    /// 根据平台和内容ID查找（用于去重；自定义平台入库后 platform 为 custom，需要一起匹配）
     func findByPlatformContentID(platform: Platform, contentID: String) throws -> Item? {
         try db.read { db in
             try fetchOne(
                 db,
-                sql: "SELECT * FROM items WHERE platform=? AND platform_content_id=? AND deleted_at IS NULL",
-                arguments: [platform.rawValue, contentID]
+                sql: "SELECT * FROM items WHERE platform_content_id=? AND (platform=? OR platform='custom') AND deleted_at IS NULL",
+                arguments: [contentID, platform.rawValue]
+            )
+        }
+    }
+
+    /// 旧数据兜底去重：早期入库的抖音记录没有 platform_content_id，按标题+作者匹配
+    func findDouyinByTitleAuthor(title: String, author: String?) throws -> Item? {
+        guard !title.isEmpty else { return nil }
+        return try db.read { db in
+            try fetchOne(
+                db,
+                sql: "SELECT * FROM items WHERE deleted_at IS NULL AND title=? AND ifnull(author,'')=? AND original_url LIKE '%douyin%' ORDER BY import_date DESC LIMIT 1",
+                arguments: [title, author ?? ""]
             )
         }
     }
